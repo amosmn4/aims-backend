@@ -200,7 +200,7 @@ describe("Task delegation acceptance", () => {
     expect(task.description).not.toContain('data-status="delegated"');
     await service.respondToDelegation(recipient, requestId, { decision: "accepted" }, 2);
     expect(task.assignee).toBe(senderId);
-    expect(task.status).toBe("Done");
+    expect(task.status).toBe("Blocked");
     expect(task.description).toContain('data-status="delegated"');
     const target = (createTask.mock.calls[0]![0] as { data: { description: string } }).data;
     expect(target).toMatchObject({

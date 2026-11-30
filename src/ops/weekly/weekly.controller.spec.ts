@@ -8,6 +8,7 @@ import { OpsAuthGuard } from "../ops-auth.guard";
 import { parse, type Viewer } from "../ops.schemas";
 import { WeeklyController } from "./weekly.controller";
 import { WeeklyDeliveryService } from "./weekly-delivery.service";
+import { WeeklyAiService } from "./weekly-ai.service";
 import { WeeklyService } from "./weekly.service";
 import { weeklySaveSchema } from "./weekly.schemas";
 
@@ -43,6 +44,7 @@ describe("Weekly submission HTTP validation", () => {
         { provide: OpsAuthService, useValue: { authenticate: async () => viewer } },
         { provide: WeeklyService, useValue: { save } },
         { provide: WeeklyDeliveryService, useValue: {} },
+        { provide: WeeklyAiService, useValue: {} },
       ],
     })
     class TestModule {}

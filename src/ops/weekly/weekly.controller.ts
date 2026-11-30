@@ -18,6 +18,7 @@ import { parse, type Viewer } from "../ops.schemas";
 import { assertCeo, assertSystemAdmin } from "../ops.policy";
 import { WeeklyService } from "./weekly.service";
 import { WeeklyDeliveryService } from "./weekly-delivery.service";
+import { WeeklyAiService } from "./weekly-ai.service";
 import { AllowHtml } from "../../common/sanitize";
 import { IsArray, IsBoolean, IsInt, IsObject, IsOptional, IsString, Min } from "class-validator";
 
@@ -48,6 +49,61 @@ class WeeklySaveBody {
   submission!: unknown;
 }
 
+class WeeklyAiBody {
+  @IsString()
+  job!: string;
+
+  @IsOptional()
+  @IsString()
+  week?: string;
+
+  @IsOptional()
+  @IsString()
+  phase?: string;
+
+  @IsOptional()
+  @IsString()
+  month?: string;
+
+  @IsOptional()
+  @IsString()
+  field?: string;
+
+  @IsOptional()
+  @IsString()
+  title?: string;
+
+  @AllowHtml()
+  @IsOptional()
+  @IsString()
+  text?: string;
+
+  @AllowHtml()
+  @IsOptional()
+  @IsObject()
+  submission?: unknown;
+
+  @IsOptional()
+  @IsString()
+  from?: string;
+
+  @IsOptional()
+  @IsString()
+  to?: string;
+
+  @IsOptional()
+  @IsString()
+  department?: string;
+
+  @IsOptional()
+  @IsString()
+  staff?: string;
+
+  @IsOptional()
+  @IsString()
+  question?: string;
+}
+
 @Public()
 @UseGuards(OpsAuthGuard)
 @Controller("ops/weekly")
@@ -55,7 +111,25 @@ export class WeeklyController {
   constructor(
     private readonly weekly: WeeklyService,
     private readonly delivery: WeeklyDeliveryService,
+    private readonly assistant: WeeklyAiService,
   ) {}
+  @Get("ai/settings")
+  aiSettings(@OpsViewer() viewer: Viewer) {
+    return this.assistant.settings(viewer);
+  }
+  @Put("ai/settings")
+  saveAiSettings(@OpsViewer() viewer: Viewer, @Body() body: unknown) {
+    return this.assistant.saveSettings(viewer, body);
+  }
+  @Get("ai/status")
+  aiStatus(@OpsViewer() viewer: Viewer) {
+    return this.assistant.status(viewer);
+  }
+  @Post("ai")
+  @HttpCode(200)
+  aiAssist(@OpsViewer() viewer: Viewer, @Body() body: WeeklyAiBody) {
+    return this.assistant.assist(viewer, body);
+  }
   @Get("settings")
   settings() {
     return this.weekly.settings();

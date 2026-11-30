@@ -217,11 +217,7 @@ export class OpsService {
             throw new BadRequestException(
               "Add at least one named checklist deliverable before saving this task.",
             );
-          task.status = submittedTaskStatus(
-            task.description ?? "",
-            task.status,
-            old?.status === "Done" && old.weekStart === task.weekStart,
-          );
+          task.status = submittedTaskStatus(task.description ?? "", task.status);
         }
         if (collection === "documents") {
           if (!previous) throw new BadRequestException("Use Upload document to attach a file.");
@@ -634,7 +630,7 @@ export class OpsService {
         };
         if (!next.title.trim())
           throw new BadRequestException("Enter a task title before delegating.");
-        next.status = submittedTaskStatus(description, next.status, task?.status === "Done");
+        next.status = submittedTaskStatus(description, next.status);
         authorizeWrite(viewer, "tasks", next, task, data);
         if (
           !canReadBusiness(viewer, data, next.business) ||
@@ -838,7 +834,7 @@ export class OpsService {
           const source = {
             ...task,
             description,
-            status: submittedTaskStatus(description, task.status, task.status === "Done"),
+            status: submittedTaskStatus(description, task.status),
           };
           const weekStart = delegationWeek(request.weekStart, now);
           const next = {

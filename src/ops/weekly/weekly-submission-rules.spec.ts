@@ -203,7 +203,7 @@ describe("Weekly submission rules", () => {
     expect(
       (state.row()!.submission as { items: { status: string; detail: string }[] }).items[0],
     ).toMatchObject({
-      status: "completed",
+      status: "blocked",
       detail: expect.stringContaining('data-status="blocked"'),
     });
   });

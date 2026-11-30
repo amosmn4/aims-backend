@@ -145,7 +145,7 @@ describe("CEO weekly email content", () => {
       expect(output).not.toContain("Legacy summary");
     }
   });
-  it("includes nested deliverable notes, statuses and outcomes in both email formats", () => {
+  it("lists deliverables by name and status with outcomes in both email formats", () => {
     const body = {
       ...submission,
       items: [
@@ -166,14 +166,11 @@ describe("CEO weekly email content", () => {
       ],
     };
     const result = renderWeeklyEmail(overview("report", body), "report", "https://ops.example.com");
-    expect(result.html).toContain(
-      "<ul><li>Review candidates<ul><li>Check references</li></ul></li></ul>",
-    );
     for (const output of [result.html, result.text]) {
       expect(output).toContain("Shortlist");
       expect(output).toContain("[In progress]");
-      expect(output).toContain("Check references");
       expect(output).toContain("Campaign launched");
+      expect(output).not.toContain("[ ]");
     }
     expect(result.text).not.toMatch(/<\/?(?:p|ul|li)>/);
   });

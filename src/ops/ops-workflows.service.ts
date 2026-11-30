@@ -330,6 +330,7 @@ export class OpsWorkflowsService {
           sessionId: "scheduler",
         };
         if (row.runAt > now) {
+          if (row.kind !== "monthly") continue;
           const reminderMinutes = staff.submissionReminderMinutes;
           if (reminderMinutes <= 0 || row.runAt.getTime() - now.getTime() > reminderMinutes * 60000)
             continue;
@@ -341,10 +342,7 @@ export class OpsWorkflowsService {
           });
           if (!claimed.count) continue;
           const origin = this.config.get<string>("OPS_FRONTEND_URL") ?? "";
-          const link =
-            row.kind === "monthly"
-              ? `${origin}/reports`
-              : `${origin}/weekly-reports?week=${encodeURIComponent(row.target)}&phase=${row.kind}`;
+          const link = `${origin}/reports`;
           const sent = await this.email.send(
             staff.user.email,
             "Your scheduled Ops submission is due soon",
@@ -444,19 +442,12 @@ export class OpsWorkflowsService {
         for (const week of weeks) {
           for (const phase of ["plan", "report"] as const) {
             const deadline = scheduleFor(week, phase, configured.settings).deadline;
-            if (
-              person.createdAt > deadline ||
-              now >= deadline ||
-              now < new Date(deadline.getTime() - minutes * 60000)
-            )
+            const reminderAt = new Date(deadline.getTime() - minutes * 60000);
+            const checkAt = this.clock.now();
+            if (person.createdAt > deadline || checkAt >= deadline || checkAt < reminderAt)
               continue;
-            const entry = await this.db.opsWeeklyReport.findUnique({
-              where: {
-                staffId_weekStart_phase: { staffId: person.id, weekStart: week, phase },
-              },
-              select: { id: true, submittedAt: true },
-            });
-            if (entry?.submittedAt) continue;
+            const target = await this.weeklyReminderTarget(person.id, week, phase);
+            if (target.submitted || this.clock.now() >= deadline) continue;
             const created = await this.db.notification.createMany({
               data: [
                 {
@@ -465,7 +456,7 @@ export class OpsWorkflowsService {
                   title: `Weekly ${phase} deadline approaching`,
                   body: `Your weekly ${phase} is due at ${deadline.toLocaleString("en-GB", { timeZone: "Africa/Nairobi" })} EAT.`,
                   resourceType: "ops-weekly",
-                  resourceId: entry?.id ?? `${week}:${phase}`,
+                  resourceId: target.resourceId,
                   dedupeKey: `ops-weekly-deadline:${week}:${phase}`,
                 },
               ],
@@ -473,6 +464,9 @@ export class OpsWorkflowsService {
             });
             if (!created.count) continue;
             if (this.config.get("OPS_EMAIL_JOBS_ENABLED") === true && this.email.isConfigured()) {
+              const latest = await this.weeklyReminderTarget(person.id, week, phase);
+              const sendAt = this.clock.now();
+              if (latest.submitted || sendAt >= deadline || sendAt < reminderAt) continue;
               const link = `${origin}/weekly-reports?week=${encodeURIComponent(week)}&phase=${phase}`;
               const sent = await this.email.send(
                 person.user.email,
@@ -493,5 +487,27 @@ export class OpsWorkflowsService {
     } finally {
       this.remindersRunning = false;
     }
+  }
+
+  private async weeklyReminderTarget(staffId: string, week: string, phase: "plan" | "report") {
+    const entry = await this.db.opsWeeklyReport.findUnique({
+      where: { staffId_weekStart_phase: { staffId, weekStart: week, phase } },
+      select: {
+        id: true,
+        submittedAt: true,
+        firstSubmittedAt: true,
+        recalledAt: true,
+        returnedAt: true,
+      },
+    });
+    return {
+      resourceId: entry?.id ?? `${week}:${phase}`,
+      submitted: !!(
+        entry?.submittedAt ||
+        entry?.firstSubmittedAt ||
+        entry?.recalledAt ||
+        entry?.returnedAt
+      ),
+    };
   }
 }

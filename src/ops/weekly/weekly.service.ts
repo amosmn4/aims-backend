@@ -24,6 +24,7 @@ import {
 } from "../task-content";
 import { preserveDelegatedDescription } from "../deliverable-delegation";
 import { reportingWorkspace } from "./reporting-workspace";
+import { liveItems, loadLiveTasks, uniqueItems, type LiveTasks } from "./weekly-live";
 import {
   addDays,
   defaultWeeklySettings,
@@ -205,6 +206,10 @@ export class WeeklyService {
       orderBy: [{ name: "asc" }, { id: "asc" }],
     });
     const now = this.clock.now();
+    const live = await loadLiveTasks(
+      this.db,
+      profiles.flatMap((person) => person.weeklyReports),
+    );
     return {
       weekStart: week,
       weekEnd: addDays(week, 6),
@@ -235,11 +240,13 @@ export class WeeklyService {
           person.weeklyReports.find((row) => row.phase === "plan"),
           schedule.settings,
           viewer.id !== person.id,
+          live,
         ),
         report: this.serialize(
           person.weeklyReports.find((row) => row.phase === "report"),
           schedule.settings,
           viewer.id !== person.id,
+          live,
         ),
       })),
     };
@@ -256,6 +263,7 @@ export class WeeklyService {
     if (!person) throw new NotFoundException("Staff member not found.");
     const schedule = await this.settings();
     const rows = await this.db.opsWeeklyReport.findMany({ where: { staffId, weekStart: week } });
+    const live = await loadLiveTasks(this.db, rows);
     const tasks =
       viewer.id === staffId
         ? await this.db.opsTask.findMany({
@@ -274,11 +282,13 @@ export class WeeklyService {
         rows.find((row) => row.phase === "plan"),
         schedule.settings,
         viewer.id !== staffId,
+        live,
       ),
       report: this.serialize(
         rows.find((row) => row.phase === "report"),
         schedule.settings,
         viewer.id !== staffId,
+        live,
       ),
       tasks: tasks.map((task) => ({
         id: task.id,
@@ -338,11 +348,12 @@ export class WeeklyService {
         take: 20,
       }),
     ]);
+    const live = await loadLiveTasks(this.db, rows);
     return {
       total,
       page: dto.page,
       limit: 20,
-      items: rows.map((row) => this.serialize(row, schedule.settings)),
+      items: rows.map((row) => this.serialize(row, schedule.settings, false, live)),
     };
   }
 
@@ -381,15 +392,17 @@ export class WeeklyService {
         if (this.clock.now() > new Date(`${addDays(plan.weekStart, 6)}T23:59:59.999+03:00`))
           throw new ConflictException("Tasks can only be added during the plan's reporting week.");
         const previous = parse(weeklySubmissionSchema, plan.submission);
+        const known = new Set(previous.items.map((item) => item.taskId ?? item.id));
+        additions.splice(
+          0,
+          additions.length,
+          ...uniqueItems(additions).filter((item) => !known.has(item.taskId ?? item.id)),
+        );
+        if (!additions.length) return { id, version: plan.version, success: true };
         const submission = parse(weeklySubmissionSchema, {
           ...previous,
           items: [...previous.items, ...additions],
         });
-        if (
-          new Set(submission.items.map((item) => item.taskId ?? item.id)).size !==
-          submission.items.length
-        )
-          throw new BadRequestException("Each task can appear only once in a plan.");
         for (const item of additions) {
           const business = item.business ?? "b0";
           if (
@@ -457,15 +470,11 @@ export class WeeklyService {
     const week = parse(weekSchema, rawWeek);
     const phase = parse(phaseSchema, rawPhase);
     const parsed = parse(weeklySaveSchema, value);
+    const clean = sanitizeWeeklySubmission(parsed.submission);
     const dto = {
       ...parsed,
-      submission: parse(weeklySubmissionSchema, sanitizeWeeklySubmission(parsed.submission)),
+      submission: parse(weeklySubmissionSchema, { ...clean, items: uniqueItems(clean.items) }),
     };
-    if (
-      new Set(dto.submission.items.map((item) => item.taskId ?? item.id)).size !==
-      dto.submission.items.length
-    )
-      throw new BadRequestException("Include each task only once in a submission.");
     const schedule = await this.settings();
     if (!schedule.configured)
       throw new BadRequestException("The CEO must configure weekly reporting first.");
@@ -992,13 +1001,23 @@ export class WeeklyService {
     });
   }
 
-  serialize(row: OpsWeeklyReport | undefined, settings: WeeklySettings, privateDraft = false) {
+  serialize(
+    row: OpsWeeklyReport | undefined,
+    settings: WeeklySettings,
+    privateDraft = false,
+    live?: LiveTasks,
+    overlayDraft = false,
+  ) {
     if (!row) return null;
     if (privateDraft && !row.submittedAt) return null;
+    const saved = parse(weeklySubmissionSchema, row.submission);
     const submission =
-      privateDraft && !row.submittedAt
-        ? { summary: "", items: [], blockers: "", nextWeek: "", noWorkReason: "" }
-        : parse(weeklySubmissionSchema, row.submission);
+      live && (row.submittedAt || overlayDraft)
+        ? {
+            ...saved,
+            items: liveItems(saved.items, parse(phaseSchema, row.phase), row.staffId, live),
+          }
+        : saved;
     const end = new Date(`${addDays(row.weekStart, 6)}T23:59:59.999+03:00`);
     const deadline = scheduleFor(row.weekStart, parse(phaseSchema, row.phase), settings).deadline;
     return {

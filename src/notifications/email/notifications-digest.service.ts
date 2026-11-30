@@ -77,6 +77,7 @@ export class NotificationsDigestService {
 
     const byUser = new Map<string, { email: string; name: string; items: DigestItem[] }>();
     for (const n of unread) {
+      if (n.type === "reminder" && n.resourceType === "ops-weekly") continue;
       if (!n.user?.email || optedOutIds.has(n.userId)) continue;
       if (silenced.has(`${n.userId}:${EVENT_KEY_BY_TYPE[n.type]}`)) continue;
       const entry = byUser.get(n.userId) ?? {

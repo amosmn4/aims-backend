@@ -19,6 +19,7 @@ import { OpsImpersonationInterceptor } from "./ops-impersonation.interceptor";
 import { WeeklyController } from "./weekly/weekly.controller";
 import { OpsHealthController } from "./ops-health.controller";
 import { WeeklyService } from "./weekly/weekly.service";
+import { WeeklyAiService } from "./weekly/weekly-ai.service";
 import { WeeklyClock } from "./weekly/weekly-clock";
 import { WeeklyDeliveryService } from "./weekly/weekly-delivery.service";
 import { JwtModule } from "@nestjs/jwt";
@@ -66,6 +67,7 @@ import { OpsWorkflowsService } from "./ops-workflows.service";
     InventoryService,
     OpsWorkflowsService,
     WeeklyService,
+    WeeklyAiService,
     WeeklyClock,
     WeeklyDeliveryService,
     ...opsFeatureProviders,

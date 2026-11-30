@@ -6,6 +6,7 @@ import { parse, type Viewer } from "../ops.schemas";
 import { addDays, nairobiDate, scheduleFor, weekOf } from "./weekly-calendar";
 import { weeklyDate, weeklySubmissionSchema } from "./weekly.schemas";
 import type { WeeklyService } from "./weekly.service";
+import { liveItems, loadLiveTasks } from "./weekly-live";
 
 export async function reportingWorkspace(
   db: PrismaService,
@@ -101,6 +102,7 @@ export async function reportingWorkspace(
     select: { id: true, entityId: true, action: true, newValue: true, createdAt: true },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
+  const liveTasks = await loadLiveTasks(db, records);
   const submittedEvents = (id: string) =>
     events.filter(
       (event) =>
@@ -120,6 +122,9 @@ export async function reportingWorkspace(
     const entry = weekly.serialize(
       { ...record, submission: snapshot as Prisma.JsonValue },
       schedule.settings,
+      false,
+      liveTasks,
+      ceo,
     )!;
     const status = record.reviewedAt
       ? "reviewed"
@@ -258,7 +263,12 @@ export async function reportingWorkspace(
       const reports = own.filter((row) => row.phase === "report" && row.submittedAt);
       const submittedPlans = own.filter((row) => row.phase === "plan" && row.submittedAt);
       const reported = reports.flatMap((row) =>
-        parse(weeklySubmissionSchema, row.submission).items.map((item) => ({
+        liveItems(
+          parse(weeklySubmissionSchema, row.submission).items,
+          "report",
+          row.staffId,
+          liveTasks,
+        ).map((item) => ({
           id: item.taskId ?? item.id,
           status: item.status,
         })),
@@ -280,7 +290,12 @@ export async function reportingWorkspace(
         }));
       const commitments = ceo
         ? submittedPlans.flatMap((row) =>
-            parse(weeklySubmissionSchema, row.submission).items.map((item) => ({
+            liveItems(
+              parse(weeklySubmissionSchema, row.submission).items,
+              "plan",
+              row.staffId,
+              liveTasks,
+            ).map((item) => ({
               id: item.taskId ?? item.id,
               status: item.status,
             })),

@@ -24,11 +24,7 @@ export async function syncWeeklyTasks(
       sanitizeTaskDescription(item.detail, item.subtasks),
       existing?.description ?? "",
     );
-    const status = submittedTaskStatus(
-      description,
-      taskStatus(item.status),
-      phase === "report" || (existing?.status === "Done" && existing.weekStart === week),
-    );
+    const status = submittedTaskStatus(description, taskStatus(item.status));
     item.detail = description;
     item.subtasks = [];
     if (checklistProgress(description).total) item.status = taskOutcome(status);

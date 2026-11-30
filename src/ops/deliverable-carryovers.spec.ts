@@ -275,6 +275,6 @@ describe("Deliverable carryovers", () => {
         sanitizeTaskDescription(list(row("part", "References", "forwarded", "2026-12-04"))),
         "To do",
       ),
-    ).toBe("In progress");
+    ).toBe("Done");
   });
 });
