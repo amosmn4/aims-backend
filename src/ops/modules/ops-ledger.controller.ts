@@ -3,7 +3,6 @@ import { Public } from "../../auth/decorators/public.decorator";
 import { OpsAuthGuard } from "../ops-auth.guard";
 import { OpsFeature, OpsModuleGuard } from "../ops-module.guard";
 import {
-  BadRequestException,
   Body,
   Controller,
   Get,
@@ -105,9 +104,7 @@ export class OpsLedgerController {
     @Body()
     data: Record<string, unknown>,
   ) {
-    if (!["allocate", "retry"].includes(action))
-      throw new BadRequestException("Unsupported payment action");
-    return this.ledger.bridge(user, `events/${id}/${action}/`, "POST", data);
+    return this.ledger.entryAction(user, id, action, data);
   }
   @Get("meters")
   meters(
@@ -121,39 +118,45 @@ export class OpsLedgerController {
     return this.ledger.bridge(user, `meters/?${new URLSearchParams({ search, paybill })}`);
   }
   @Get("applications")
-  applications(
-    @CurrentUser()
-    user: AuthenticatedUser,
-  ) {
-    return this.ledger.bridge(user, "applications/");
+  applications(@CurrentUser() user: AuthenticatedUser) {
+    return this.ledger.applications(user);
   }
+
   @Post("applications")
-  createApplication(
-    @CurrentUser()
-    user: AuthenticatedUser,
-    @Body()
-    data: Record<string, unknown>,
-  ) {
-    return this.ledger.bridge(user, "applications/", "POST", data);
+  createApplication(@CurrentUser() user: AuthenticatedUser, @Body() data: Record<string, unknown>) {
+    return this.ledger.createApplication(user, data);
   }
+
   @Patch("applications/:id")
   editApplication(
-    @CurrentUser()
-    user: AuthenticatedUser,
-    @Param("id", ParseUUIDPipe)
-    id: string,
-    @Body()
-    data: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Query("source") source: string,
+    @Body() data: Record<string, unknown>,
   ) {
-    return this.ledger.bridge(user, `applications/${id}/`, "PATCH", data);
+    return this.ledger.editApplication(user, id, source, data);
   }
+
   @Post("applications/:id/rotate-credentials")
   rotate(
-    @CurrentUser()
-    user: AuthenticatedUser,
-    @Param("id", ParseUUIDPipe)
-    id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Query("source") source: string,
   ) {
-    return this.ledger.bridge(user, `applications/${id}/`, "POST", {});
+    return this.ledger.rotateApplication(user, id, source);
+  }
+
+  @Get("cards")
+  cards(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.ledger.cards(user, query);
+  }
+
+  @Post("cards/:id/deactivate")
+  deactivateCard(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() data: Record<string, unknown>,
+  ) {
+    return this.ledger.deactivateCard(user, id, data);
   }
 }

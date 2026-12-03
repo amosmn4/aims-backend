@@ -91,6 +91,7 @@ export class OpsRepository {
           services: row.services as string[],
           assignees: (row.assignees as string[] | null) ?? [],
           assignedDept: optional(row.assignedDept),
+          createdAt: row.createdAt ? row.createdAt.toISOString().slice(0, 10) : undefined,
         })),
         projects: projects.map(({ departments: depts, members, client, ...row }) => ({
           ...row,
@@ -230,7 +231,7 @@ export class OpsRepository {
         return db.opsStaff.upsert({ where: { id: row.id }, create: row, update: row });
       }
       case "clients": {
-        const row = record as Records["clients"];
+        const { createdAt: _createdAt, ...row } = record as Records["clients"];
         const data = {
           ...row,
           assignees: row.assignees ?? [],

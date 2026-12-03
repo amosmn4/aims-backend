@@ -71,3 +71,18 @@ Migration `20261111170000_ops_ledger_module` only expands the Ops grant enum; no
 ## Validation
 
 Run `npm test -- --runInBand src/payment-ledger` and `npm run build` in the AIMS backend. Run `npm run build` and `npx tsc --noEmit` in the AIMS frontend. The unit tests mock database and gateway operations. Water-System bridge tests use its isolated SQLite test settings and mocked vending/SMS providers. Validate MySQL/PostgreSQL locking and end-to-end synchronization in staging before deployment.
+
+## Amsol Pay (two gateway sources)
+
+The module is now called Amsol Pay in Amsol Ops. Its URLs (`/payment-ledger`) and the `ledger` module grant are unchanged, so existing access keeps working. It reads two gateways through the same bridge protocol (`aims/changes/`, `Aims-Key`):
+
+| Source id | Gateway | Settings |
+| --- | --- | --- |
+| `water-paybill` | Water-System M-Pesa gateway (C2B and STK push on the shared paybill) | `PAYMENT_GATEWAY_URL`, `PAYMENT_GATEWAY_BRIDGE_KEY` |
+| `amsol-pay` | Amsol Pay card service (Paystack, saved cards, refunds) | `AMSOL_PAY_URL` (for example `https://pay.amsol.africa/api/v1`), `AMSOL_PAY_BRIDGE_KEY` (equal to Amsol Pay's `OPS_BRIDGE_KEY`) |
+
+Either source can be left unset. Each source has its own sync lease and status row in `payment_ledger_sync`, and a failing source does not stop the other. A change whose snapshot does not match the ledger format is no longer fatal: valid changes in the same batch are saved and acknowledged, while the invalid one stays unacknowledged at the gateway and is reported in that source's last error.
+
+Migration `20261202120000_amsol_pay_ledger_sources` adds `provider`, `source` and `refunded_amount` to `payment_ledger_entries` and backfills `provider` from stored snapshots. Existing rows become `source = water-paybill`.
+
+Actions are routed to the gateway that owns the entry. M-Pesa entries support allocate and retry. Card entries support retry, release (a payment held because it did not match its order), resolve (clear a review flag) and refund (full or partial, with a reason). Payment systems are registered against one gateway; card systems have no paybill. The Saved cards tab lists cards across systems (brand, last four digits, expiry, customer reference) and can remove a card, which also deactivates it at Paystack. Card authorization codes never reach Amsol Ops.

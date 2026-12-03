@@ -28,7 +28,8 @@ const snapshot = {
 };
 
 describe("Durable AIMS ledger synchronization", () => {
-  const request = jest.fn<(path: string, method?: string, body?: unknown) => Promise<unknown>>();
+  const request =
+    jest.fn<(path: string, method?: string, body?: unknown, source?: string) => Promise<unknown>>();
   const state = {
     upsert: jest.fn<(input: unknown) => Promise<unknown>>(),
     updateMany: jest.fn<(input: unknown) => Promise<{ count: number }>>(),
@@ -45,12 +46,16 @@ describe("Durable AIMS ledger synchronization", () => {
       callback(tx),
     ),
   } as unknown as PrismaService;
+  const configured = new Set(["water-paybill"]);
   const service = new PaymentLedgerSyncService(prisma, {
     configured: true,
+    isConfigured: (source: string) => configured.has(source),
     request,
   } as unknown as PaymentGatewayService);
   beforeEach(() => {
     jest.clearAllMocks();
+    configured.clear();
+    configured.add("water-paybill");
     state.updateMany.mockResolvedValue({ count: 1 });
     entries.upsert.mockResolvedValue({});
     entries.updateMany.mockResolvedValue({ count: 1 });
@@ -70,7 +75,7 @@ describe("Durable AIMS ledger synchronization", () => {
         ? batch()
         : { changes: [] };
     });
-    expect(await service.sync()).toEqual({ configured: true, imported: 1 });
+    expect(await service.sync()).toMatchObject({ configured: true, imported: 1 });
     expect(entries.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
@@ -82,9 +87,12 @@ describe("Durable AIMS ledger synchronization", () => {
         }),
       }),
     );
-    expect(request).toHaveBeenCalledWith("changes/", "POST", {
-      acknowledged: ["9007199254740993"],
-    });
+    expect(request).toHaveBeenCalledWith(
+      "changes/",
+      "POST",
+      { acknowledged: ["9007199254740993"] },
+      "water-paybill",
+    );
     expect(entries.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         update: expect.objectContaining({ sourceSequence: 9007199254740993n }),
@@ -116,7 +124,7 @@ describe("Durable AIMS ledger synchronization", () => {
       })
       .mockResolvedValueOnce({})
       .mockResolvedValueOnce({ changes: [] });
-    expect(await service.sync()).toEqual({ configured: true, imported: 2 });
+    expect(await service.sync()).toMatchObject({ configured: true, imported: 2 });
     expect(entries.upsert).toHaveBeenLastCalledWith(
       expect.objectContaining({
         where: { id: snapshot.id },
@@ -126,9 +134,12 @@ describe("Durable AIMS ledger synchronization", () => {
         }),
       }),
     );
-    expect(request).toHaveBeenCalledWith("changes/", "POST", {
-      acknowledged: ["1"],
-    });
+    expect(request).toHaveBeenCalledWith(
+      "changes/",
+      "POST",
+      { acknowledged: ["1"] },
+      "water-paybill",
+    );
   });
 
   it("does not persist or acknowledge after losing the worker lease", async () => {
@@ -139,13 +150,80 @@ describe("Durable AIMS ledger synchronization", () => {
     expect(request.mock.calls.some((call) => call[1] === "POST")).toBe(false);
   });
 
-  it("rejects malformed snapshots without acknowledging them", async () => {
+  it("holds malformed snapshots at the gateway and reports them without blocking the feed", async () => {
     request.mockResolvedValue({
       changes: [{ ...batch().changes[0], snapshot: { ...snapshot, amount: "invalid" } }],
     });
-    await expect(service.sync()).rejects.toThrow();
+    expect(await service.sync()).toMatchObject({ imported: 0 });
     expect(entries.upsert).not.toHaveBeenCalled();
     expect(request.mock.calls.some((call) => call[1] === "POST")).toBe(false);
+    expect(state.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ lastError: expect.stringContaining("1 change(s)") }),
+      }),
+    );
+  });
+
+  it("imports valid changes even when the same batch holds a malformed one", async () => {
+    const valid = batch("5").changes[0];
+    const invalid = { ...batch("4").changes[0], snapshot: { ...snapshot, channel: "fax" } };
+    request.mockImplementation(async (_path, method) =>
+      method === "POST"
+        ? {}
+        : request.mock.calls.filter((call) => call[1] !== "POST").length === 1
+          ? { changes: [invalid, valid] }
+          : { changes: [invalid] },
+    );
+    expect(await service.sync()).toMatchObject({ imported: 1 });
+    expect(request).toHaveBeenCalledWith(
+      "changes/",
+      "POST",
+      { acknowledged: ["5"] },
+      "water-paybill",
+    );
+  });
+
+  it("stores Amsol Pay card payments with provider, source and refunds", async () => {
+    configured.clear();
+    configured.add("amsol-pay");
+    const card = {
+      ...snapshot,
+      id: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      receipt: "4099260516",
+      provider: "paystack",
+      channel: "card",
+      paybill: "",
+      refunded_amount: "20.00",
+    };
+    request.mockImplementation(async (_path, method) =>
+      method === "POST"
+        ? {}
+        : request.mock.calls.filter((call) => call[1] !== "POST").length === 1
+          ? { changes: [{ sequence: "3", event_id: card.id, snapshot: card }] }
+          : { changes: [] },
+    );
+    expect(await service.sync()).toMatchObject({ imported: 1 });
+    expect(entries.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          provider: "paystack",
+          source: "amsol-pay",
+          channel: "card",
+          refundedAmount: expect.anything(),
+        }),
+      }),
+    );
+    expect(request).toHaveBeenCalledWith("changes/", "GET", undefined, "amsol-pay");
+  });
+
+  it("keeps syncing other gateways when one fails, then reports the failure", async () => {
+    configured.add("amsol-pay");
+    request.mockImplementation(async (_path, method, _body, source) => {
+      if (source === "water-paybill") throw new Error("Water gateway down");
+      return method === "POST" ? {} : { changes: [] };
+    });
+    await expect(service.sync()).rejects.toThrow("Water gateway down");
+    expect(request).toHaveBeenCalledWith("changes/", "GET", undefined, "amsol-pay");
   });
 
   it("allows retry after acknowledgment delivery fails", async () => {
@@ -164,7 +242,10 @@ describe("Durable AIMS ledger synchronization", () => {
 
   it("does not run a second worker while another holds the lease", async () => {
     state.updateMany.mockResolvedValueOnce({ count: 0 });
-    expect(await service.sync()).toEqual({ busy: true, imported: 0 });
+    expect(await service.sync()).toMatchObject({
+      imported: 0,
+      sources: { "water-paybill": { busy: true, imported: 0 } },
+    });
     expect(request).not.toHaveBeenCalled();
   });
 });

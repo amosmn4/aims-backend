@@ -520,6 +520,7 @@ model OpsClient {
   assignees    Json?
   assignedDept String?            @map("assigned_dept") @db.VarChar(20)
   business     String             @default("b0") @db.VarChar(36)
+  createdAt    DateTime?          @default(now()) @map("created_at")
   projects     OpsProject[]
   requests     OpsClientRequest[]
 
@@ -3178,9 +3179,12 @@ model RoleCapability {
 model PaymentLedgerEntry {
   id               String    @id @db.Char(36)
   receipt          String    @unique @db.VarChar(64)
+  provider         String    @default("mpesa") @db.VarChar(20)
+  source           String    @default("water-paybill") @db.VarChar(20)
   paybill          String    @db.VarChar(32)
   reference        String    @db.VarChar(64)
   amount           Decimal?  @db.Decimal(12, 2)
+  refundedAmount   Decimal?  @map("refunded_amount") @db.Decimal(12, 2)
   currency         String    @db.VarChar(3)
   direction        String    @db.VarChar(3)
   channel          String    @db.VarChar(10)
@@ -3201,6 +3205,7 @@ model PaymentLedgerEntry {
   @@index([receivedAt, id])
   @@index([destination, processingStatus])
   @@index([systemName, currency, direction])
+  @@index([source, provider])
   @@map("payment_ledger_entries")
 }
 

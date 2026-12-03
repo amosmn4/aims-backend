@@ -1,0 +1,2 @@
+ALTER TABLE `ops_clients` ADD COLUMN `created_at` DATETIME(3) NULL;
+ALTER TABLE `ops_clients` MODIFY `created_at` DATETIME(3) NULL DEFAULT CURRENT_TIMESTAMP(3);

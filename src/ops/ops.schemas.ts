@@ -63,6 +63,10 @@ export const schemas = {
       assignees: ids.optional(),
       assignedDept: departmentId.optional(),
       business: id.or(z.literal("b0")).optional(),
+      createdAt: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
     })
     .strict(),
   projects: z

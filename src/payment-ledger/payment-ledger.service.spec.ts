@@ -58,4 +58,74 @@ describe("Payment ledger filtering and API enforcement", () => {
     );
     expect(gateway.request).not.toHaveBeenCalled();
   });
+
+  it("filters by gateway source, provider and the card channel", () => {
+    expect(
+      ledgerFilters({ source: "amsol-pay", provider: "paystack", channel: "card" }).where,
+    ).toEqual({ source: "amsol-pay", provider: "paystack", channel: "card" });
+    expect(() => ledgerFilters({ source: "bank" })).toThrow(BadRequestException);
+  });
+
+  describe("gateway routing", () => {
+    const user = { id: "staff", email: "staff@example.com", roles: [] as [], departmentId: null };
+    const access = {
+      assert: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    } as unknown as PaymentLedgerAccessService;
+    const audit = {
+      create: jest.fn<() => Promise<{ id: string }>>().mockResolvedValue({ id: "a" }),
+      update: jest.fn<() => Promise<unknown>>().mockResolvedValue({}),
+    };
+    const entry = { findUnique: jest.fn<(input: unknown) => Promise<unknown>>() };
+    const prisma = { auditLog: audit, paymentLedgerEntry: entry } as unknown as PrismaService;
+    const request = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+    const gateway = {
+      request,
+      isConfigured: () => true,
+    } as unknown as PaymentGatewayService;
+    const service = new PaymentLedgerService(prisma, access, gateway);
+
+    it("sends entry actions to the gateway that owns the payment and rejects foreign actions", async () => {
+      request.mockResolvedValue({ ok: true });
+      entry.findUnique.mockResolvedValue({ source: "amsol-pay" });
+      await service.entryAction(user, "id-1", "refund", { reason: "Customer request" });
+      expect(request).toHaveBeenLastCalledWith(
+        "events/id-1/refund/",
+        "POST",
+        expect.objectContaining({ data: { reason: "Customer request" } }),
+        "amsol-pay",
+      );
+      await expect(service.entryAction(user, "id-1", "allocate", {})).rejects.toThrow(
+        BadRequestException,
+      );
+      entry.findUnique.mockResolvedValue({ source: "water-paybill" });
+      await expect(service.entryAction(user, "id-2", "refund", {})).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it("lists systems from every gateway and reports an unreachable one", async () => {
+      request.mockImplementation(async (...args: unknown[]) => {
+        if (args[3] === "amsol-pay") throw new Error("down");
+        return [{ id: "w", name: "Water" }];
+      });
+      const result = await service.applications(user);
+      expect(result.data).toEqual([expect.objectContaining({ id: "w", source: "water-paybill" })]);
+      expect(result.unavailable).toEqual(["Amsol Pay cards"]);
+    });
+
+    it("registers card systems on Amsol Pay without a paybill", async () => {
+      request.mockResolvedValue({ id: "new" });
+      await service.createApplication(user, {
+        source: "amsol-pay",
+        name: "Jobs",
+        paybill: "123456",
+      });
+      expect(request).toHaveBeenLastCalledWith(
+        "applications/",
+        "POST",
+        expect.objectContaining({ data: { name: "Jobs" } }),
+        "amsol-pay",
+      );
+    });
+  });
 });

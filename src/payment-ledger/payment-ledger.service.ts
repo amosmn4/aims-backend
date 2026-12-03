@@ -1,10 +1,16 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AuthenticatedUser } from "../auth/types/authenticated-user";
 import { PrismaService } from "../prisma/prisma.service";
 import { PaymentLedgerAccessService } from "./payment-ledger-access.service";
-import { PaymentGatewayService } from "./payment-gateway.service";
+import {
+  PAYMENT_SOURCE_IDS,
+  PAYMENT_SOURCES,
+  PaymentGatewayService,
+  paymentSource,
+  type PaymentSource,
+} from "./payment-gateway.service";
 
 const filterSchema = z
   .object({
@@ -12,7 +18,9 @@ const filterSchema = z
     system: z.string().max(100).optional(),
     paybill: z.string().max(32).optional(),
     destination: z.enum(["water", "external", "unallocated"]).optional(),
-    channel: z.enum(["c2b", "stk", "b2c", "manual"]).optional(),
+    source: z.enum(["water-paybill", "amsol-pay"]).optional(),
+    provider: z.enum(["mpesa", "paystack", "manual"]).optional(),
+    channel: z.enum(["c2b", "stk", "b2c", "manual", "card"]).optional(),
     status: z.enum(["unallocated", "pending", "succeeded", "failed"]).optional(),
     paymentStatus: z.enum(["pending", "succeeded", "failed", "refunded"]).optional(),
     direction: z.enum(["in", "out"]).optional(),
@@ -30,9 +38,12 @@ const filterSchema = z
 const rowSelect = {
   id: true,
   receipt: true,
+  provider: true,
+  source: true,
   paybill: true,
   reference: true,
   amount: true,
+  refundedAmount: true,
   currency: true,
   direction: true,
   channel: true,
@@ -64,6 +75,8 @@ export function ledgerFilters(query: Record<string, unknown>) {
     systemName: f.system,
     paybill: f.paybill,
     destination: f.destination,
+    source: f.source,
+    provider: f.provider,
     channel: f.channel,
     processingStatus: f.status,
     paymentStatus: f.paymentStatus,
@@ -119,38 +132,54 @@ export class PaymentLedgerService {
   async summary(user: AuthenticatedUser, query: Record<string, unknown>) {
     await this.access.assert(user);
     const { where } = ledgerFilters(query);
-    const [count, unallocated, requiresReview, failedProcessing, totals, systems, systemNames] =
-      await Promise.all([
-        this.prisma.paymentLedgerEntry.count({ where }),
-        this.prisma.paymentLedgerEntry.count({
-          where: { AND: [where, { destination: "unallocated" }] },
-        }),
-        this.prisma.paymentLedgerEntry.count({
-          where: { AND: [where, { requiresReview: true }] },
-        }),
-        this.prisma.paymentLedgerEntry.count({
-          where: { AND: [where, { processingStatus: "failed" }] },
-        }),
-        this.prisma.paymentLedgerEntry.groupBy({
-          by: ["currency", "direction"],
-          where: {
-            AND: [where, { paymentStatus: "succeeded", amount: { not: null } }],
-          },
-          _sum: { amount: true },
-          _count: true,
-        }),
-        this.prisma.paymentLedgerEntry.groupBy({
-          by: ["systemName", "currency", "direction", "paymentStatus"],
-          where,
-          _sum: { amount: true },
-          _count: true,
-        }),
-        this.prisma.paymentLedgerEntry.findMany({
-          distinct: ["systemName"],
-          select: { systemName: true },
-          orderBy: { systemName: "asc" },
-        }),
-      ]);
+    const [
+      count,
+      unallocated,
+      requiresReview,
+      failedProcessing,
+      totals,
+      systems,
+      systemNames,
+      providers,
+    ] = await Promise.all([
+      this.prisma.paymentLedgerEntry.count({ where }),
+      this.prisma.paymentLedgerEntry.count({
+        where: { AND: [where, { destination: "unallocated" }] },
+      }),
+      this.prisma.paymentLedgerEntry.count({
+        where: { AND: [where, { requiresReview: true }] },
+      }),
+      this.prisma.paymentLedgerEntry.count({
+        where: { AND: [where, { processingStatus: "failed" }] },
+      }),
+      this.prisma.paymentLedgerEntry.groupBy({
+        by: ["currency", "direction"],
+        where: {
+          AND: [where, { paymentStatus: "succeeded", amount: { not: null } }],
+        },
+        _sum: { amount: true },
+        _count: true,
+      }),
+      this.prisma.paymentLedgerEntry.groupBy({
+        by: ["systemName", "currency", "direction", "paymentStatus"],
+        where,
+        _sum: { amount: true },
+        _count: true,
+      }),
+      this.prisma.paymentLedgerEntry.findMany({
+        distinct: ["systemName"],
+        select: { systemName: true },
+        orderBy: { systemName: "asc" },
+      }),
+      this.prisma.paymentLedgerEntry.groupBy({
+        by: ["provider", "currency", "direction"],
+        where: {
+          AND: [where, { paymentStatus: { in: ["succeeded", "refunded"] }, amount: { not: null } }],
+        },
+        _sum: { amount: true, refundedAmount: true },
+        _count: true,
+      }),
+    ]);
     return {
       count,
       unallocated,
@@ -158,6 +187,7 @@ export class PaymentLedgerService {
       failedProcessing,
       totals,
       systems,
+      providers,
       systemNames: systemNames.map((s) => s.systemName),
     };
   }
@@ -166,9 +196,13 @@ export class PaymentLedgerService {
     await this.access.assert(user);
     const row = await this.prisma.paymentLedgerEntry.findUniqueOrThrow({
       where: { id },
-      select: { snapshot: true, syncedAt: true },
+      select: { snapshot: true, syncedAt: true, source: true },
     });
-    return { ...(row.snapshot as Prisma.JsonObject), syncedAt: row.syncedAt };
+    return {
+      ...(row.snapshot as Prisma.JsonObject),
+      syncedAt: row.syncedAt,
+      ledgerSource: row.source,
+    };
   }
 
   async csv(user: AuthenticatedUser, query: Record<string, unknown>) {
@@ -176,9 +210,12 @@ export class PaymentLedgerService {
     const { where } = ledgerFilters(query);
     const fields = [
       "receipt",
+      "provider",
+      "source",
       "paybill",
       "reference",
       "amount",
+      "refundedAmount",
       "currency",
       "direction",
       "channel",
@@ -214,23 +251,105 @@ export class PaymentLedgerService {
     path: string,
     method = "GET",
     data?: Record<string, unknown>,
+    source: PaymentSource = "water-paybill",
   ) {
     await this.access.assert(user, "write");
-    if (method === "GET") return this.gateway.request(path);
+    if (method === "GET") return this.gateway.request(path, "GET", undefined, source);
     const actor = { id: user.id, email: user.email };
     const audit = await this.prisma.auditLog.create({
       data: {
         userId: user.id,
         action: "payment_ledger_action_requested",
         entityType: "payment-ledger",
-        metadata: { path, method },
+        metadata: { path, method, source },
       },
     });
-    const result = await this.gateway.request(path, method, { data, actor });
+    const result = await this.gateway.request(path, method, { data, actor }, source);
     await this.prisma.auditLog.update({
       where: { id: audit.id },
       data: { action: "payment_ledger_action_completed" },
     });
     return result;
+  }
+
+  async entryAction(
+    user: AuthenticatedUser,
+    id: string,
+    action: string,
+    data: Record<string, unknown>,
+  ) {
+    await this.access.assert(user, "write");
+    const entry = await this.prisma.paymentLedgerEntry.findUnique({
+      where: { id },
+      select: { source: true },
+    });
+    if (!entry) throw new NotFoundException("Payment not found.");
+    const source = paymentSource(entry.source);
+    if (!(PAYMENT_SOURCES[source].actions as readonly string[]).includes(action))
+      throw new BadRequestException("Unsupported payment action");
+    return this.bridge(user, `events/${id}/${action}/`, "POST", data, source);
+  }
+
+  async applications(user: AuthenticatedUser) {
+    await this.access.assert(user, "write");
+    const sources = PAYMENT_SOURCE_IDS.filter((source) => this.gateway.isConfigured(source));
+    const results = await Promise.allSettled(
+      sources.map((source) =>
+        this.bridge(user, "applications/", "GET", undefined, source).then((rows) =>
+          (rows as Record<string, unknown>[]).map((row) => ({
+            ...row,
+            source,
+            gateway: PAYMENT_SOURCES[source].label,
+          })),
+        ),
+      ),
+    );
+    return {
+      data: results.flatMap((result) => (result.status === "fulfilled" ? result.value : [])),
+      unavailable: sources
+        .filter((_, index) => results[index]?.status === "rejected")
+        .map((source) => PAYMENT_SOURCES[source].label),
+      sources: sources.map((source) => ({ source, label: PAYMENT_SOURCES[source].label })),
+    };
+  }
+
+  createApplication(user: AuthenticatedUser, body: Record<string, unknown>) {
+    const source = paymentSource(body["source"]);
+    const { source: _source, ...data } = body;
+    if (source === "amsol-pay") delete data["paybill"];
+    return this.bridge(user, "applications/", "POST", data, source);
+  }
+
+  editApplication(
+    user: AuthenticatedUser,
+    id: string,
+    sourceValue: unknown,
+    body: Record<string, unknown>,
+  ) {
+    const source = paymentSource(sourceValue);
+    const { source: _source, paybill, ...data } = body;
+    return this.bridge(
+      user,
+      `applications/${id}/`,
+      "PATCH",
+      source === "amsol-pay" ? data : { ...data, ...(paybill !== undefined && { paybill }) },
+      source,
+    );
+  }
+
+  rotateApplication(user: AuthenticatedUser, id: string, sourceValue: unknown) {
+    return this.bridge(user, `applications/${id}/`, "POST", {}, paymentSource(sourceValue));
+  }
+
+  cards(user: AuthenticatedUser, query: Record<string, unknown>) {
+    const params = new URLSearchParams();
+    for (const key of ["search", "application"])
+      if (typeof query[key] === "string" && query[key])
+        params.set(key, String(query[key]).slice(0, 100));
+    return this.bridge(user, `cards/?${params}`, "GET", undefined, "amsol-pay");
+  }
+
+  deactivateCard(user: AuthenticatedUser, id: string, data: Record<string, unknown>) {
+    return this.bridge(user, `cards/${id}/deactivate/`, "POST", data, "amsol-pay");
   }
 }
