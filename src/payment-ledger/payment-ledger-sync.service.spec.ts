@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { PrismaService } from "../prisma/prisma.service";
-import type { PaymentGatewayService } from "./payment-gateway.service";
+import { ConfigService } from "@nestjs/config";
+import { PaymentGatewayService } from "./payment-gateway.service";
 import { PaymentLedgerSyncService } from "./payment-ledger-sync.service";
 
 const snapshot = {
@@ -247,5 +248,32 @@ describe("Durable AIMS ledger synchronization", () => {
       sources: { "water-paybill": { busy: true, imported: 0 } },
     });
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("reports a reply in the wrong shape as an unreachable gateway, not a server error", async () => {
+    request.mockResolvedValue({ results: [] });
+    await expect(service.sync()).rejects.toMatchObject({ status: 502 });
+    expect(request.mock.calls.some((call) => call[1] === "POST")).toBe(false);
+  });
+});
+
+describe("Payment gateway replies", () => {
+  const gateway = new PaymentGatewayService(
+    new ConfigService({
+      AMSOL_PAY_URL: "https://pay.example.com/api/v1",
+      AMSOL_PAY_BRIDGE_KEY: "k".repeat(48),
+    }),
+  );
+
+  it("treats a web page served at the gateway address as an unexpected reply", async () => {
+    jest.spyOn(global, "fetch").mockResolvedValueOnce(
+      new Response("<!doctype html><html></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    await expect(gateway.request("changes/", "GET", undefined, "amsol-pay")).rejects.toMatchObject({
+      status: 502,
+    });
   });
 });

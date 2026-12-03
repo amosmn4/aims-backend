@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { BadGatewayException, Injectable, Logger } from "@nestjs/common";
 import { Interval } from "@nestjs/schedule";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
@@ -160,9 +160,14 @@ export class PaymentLedgerSyncService {
     const rejected = new Set<string>();
     try {
       for (let page = 0; page < 10; page++) {
-        const batch = batchSchema.parse(
+        const reply = batchSchema.safeParse(
           await this.gateway.request("changes/", "GET", undefined, source),
         );
+        if (!reply.success)
+          throw new BadGatewayException(
+            `The ${PAYMENT_SOURCES[source].label} gateway returned an unexpected reply.`,
+          );
+        const batch = reply.data;
         const valid: Change[] = [];
         for (const raw of batch.changes) {
           const parsed = changeSchema.safeParse(raw);

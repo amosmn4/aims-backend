@@ -96,6 +96,12 @@ export class PaymentGatewayService {
         [400, 404, 409].includes(response.status) ? response.status : 502,
       );
     }
-    return response.json() as Promise<T>;
+    const isJson = response.headers.get("content-type")?.includes("application/json");
+    const data = isJson ? await response.json().catch(() => undefined) : undefined;
+    if (data === undefined)
+      throw new BadGatewayException(
+        `The ${settings.label} gateway returned an unexpected reply. Check its address.`,
+      );
+    return data as T;
   }
 }
